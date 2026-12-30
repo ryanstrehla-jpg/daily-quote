@@ -1,0 +1,86 @@
+name: Daily Quote
+
+on:
+  schedule:
+    # 23:00 UTC = 00:00 MEZ (Winterzeit in Deutschland). Im Sommer gilt 22:00 UTC.
+    - cron: "0 23 * * *"
+  workflow_dispatch: # Erlaubt dir einen sofortigen Test-Start im Tab "Actions"
+
+permissions:
+  contents: write
+
+jobs:
+  update-quote:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Repository auschecken
+        uses: actions/checkout@v4
+
+      - name: Neues Zufallszitat abrufen und speichern
+        run: |
+          node -e '
+            (async () => {
+              const fs = await import("node:fs/promises");
+
+              let previousQuote = "";
+              try {
+                const old = JSON.parse(await fs.readFile("quote.json", "utf8"));
+                previousQuote = old.quote || "";
+              } catch {}
+
+              async function fetchFromDummyJson() {
+                const res = await fetch("https://dummyjson.com/quotes/random");
+                if (!res.ok) throw new Error("dummyjson " + res.status);
+                const d = await res.json();
+                return { quote: d.quote.trim(), author: d.author.trim() };
+              }
+
+              async function fetchFromZenQuotes() {
+                const res = await fetch("https://zenquotes.io/api/random");
+                if (!res.ok) throw new Error("zenquotes " + res.status);
+                const arr = await res.json();
+                return { quote: arr[0].q.trim(), author: arr[0].a.trim() };
+              }
+
+              const providers = [fetchFromDummyJson, fetchFromZenQuotes];
+              let next = null;
+
+              for (let attempt = 0; attempt < 3; attempt++) {
+                const fn = providers[Math.floor(Math.random() * providers.length)];
+                try {
+                  const candidate = await fn();
+                  if (candidate.quote && candidate.quote !== previousQuote) {
+                    next = candidate;
+                    break;
+                  }
+                } catch (e) {
+                  console.warn("API-Versuch fehlgeschlagen:", e.message);
+                }
+              }
+
+              if (!next) {
+                throw new Error("Keine API hat ein neues Zitat geliefert.");
+              }
+
+              const payload = {
+                date: new Date().toISOString().slice(0, 10),
+                quote: next.quote,
+                author: next.author
+              };
+
+              await fs.writeFile("quote.json", JSON.stringify(payload, null, 2) + "\n");
+              console.log("Neues Zitat gespeichert:", payload);
+            })();
+          '
+
+      - name: Änderung committen und pushen
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add quote.json
+          if git diff --staged --quiet; then
+            echo "Keine Änderung."
+          else
+            git commit -m "chore: update daily quote"
+            git push
+          fi
